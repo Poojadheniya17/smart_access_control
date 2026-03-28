@@ -1,0 +1,60 @@
+version: "3.9"
+
+services:
+
+  # ── FastAPI Backend ──────────────────────────────────────────────────────────
+  api:
+    build: .
+    container_name: sac_api
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models
+    environment:
+      - DB_MODE=sqlite
+      - DB_PATH=/app/data/access_control.db
+      - OCR_ENGINE=tesseract
+      - COOLDOWN_SECONDS=60
+      - EXIT_WINDOW_HOURS=4
+      - PLATE_REGEX=^[A-Z]{2}[0-9]{2}[A-Z]{1,2}[0-9]{4}$$
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ── Streamlit Dashboard ──────────────────────────────────────────────────────
+  dashboard:
+    build: .
+    container_name: sac_dashboard
+    command: streamlit run dashboard/app.py --server.port 8501 --server.address 0.0.0.0
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models
+    environment:
+      - DB_MODE=sqlite
+      - DB_PATH=/app/data/access_control.db
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  # ── PostgreSQL (optional — uncomment to use) ──────────────────────────────
+  # postgres:
+  #   image: postgres:16-alpine
+  #   container_name: sac_postgres
+  #   environment:
+  #     POSTGRES_DB: access_control
+  #     POSTGRES_USER: sac_user
+  #     POSTGRES_PASSWORD: sac_password
+  #   ports:
+  #     - "5432:5432"
+  #   volumes:
+  #     - postgres_data:/var/lib/postgresql/data
+  #   restart: unless-stopped
+
+# volumes:
+#   postgres_data:

@@ -1,0 +1,1 @@
+"""Detection package — YOLO, preprocessing, OCR."""
