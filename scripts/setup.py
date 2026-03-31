@@ -15,10 +15,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-# ← ADD THESE TWO LINES:
-from dotenv import load_dotenv
-load_dotenv(Path(__file__).parent.parent / ".env")
-
 GREEN  = "\033[92m"
 YELLOW = "\033[93m"
 RED    = "\033[91m"
@@ -117,15 +113,6 @@ def check_db():
 
 
 def check_pipeline():
-    # Load .env FIRST so TESSERACT_PATH is available before importing config
-    from dotenv import load_dotenv
-    load_dotenv(Path(".env"))
-    
-    import config
-    if config.TESSERACT_PATH:
-        import pytesseract
-        pytesseract.pytesseract.tesseract_cmd = str(config.TESSERACT_PATH)
-
     from database.db import init_db
     from detection.preprocessor import preprocess
     from detection.ocr import extract_plate
@@ -140,7 +127,7 @@ def check_pipeline():
     if plate != "MH12AB1234":
         raise RuntimeError(f"OCR returned '{plate}' instead of 'MH12AB1234'")
     ctrl = AccessController()
-    config.COOLDOWN_SECONDS = 0
+    import config; config.COOLDOWN_SECONDS = 0
     event = ctrl.process("MH12AB1234", 0.95)
     if not event or event.access_type != "RESIDENT":
         raise RuntimeError("Access controller did not return RESIDENT event")

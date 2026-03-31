@@ -10,16 +10,7 @@ Run from project root:
     python scripts/benchmark.py --engine easyocr
     python scripts/benchmark.py --engine both
 """
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
-# ADD THESE RIGHT HERE — before any other imports:
-from dotenv import load_dotenv
-load_dotenv(Path(__file__).parent.parent / ".env")
-
-import cv2
-# ... rest of file continues unchanged
 import sys
 import time
 import argparse

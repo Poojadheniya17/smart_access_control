@@ -91,8 +91,7 @@ def seed_logs(num_entries: int = 200):
     Residents get ~65%, visitors ~30%, blacklisted ~5%.
     Entries happen between 06:00-23:00 with peaks at 08-10 and 17-20.
     """
-    from datetime import timezone
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = datetime.now()
 
     def random_timestamp(days_ago: int) -> str:
         base = now - timedelta(days=days_ago)

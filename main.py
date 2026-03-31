@@ -1,16 +1,11 @@
 """
 main.py — Smart Access Control System entrypoint.
 
-Starts:
-  1. Database init
-  2. Camera loop (YOLO → preprocess → OCR → access control → DB log)
-  3. Daily report scheduler (background thread)
-  4. Streamlit dashboard (launched separately — see README)
-
 Run:
-    python main.py                  # webcam
-    python main.py --source video.mp4  # video file
-    python main.py --demo           # demo mode with synthetic plates (no camera needed)
+    python main.py                    # live webcam
+    python main.py --source video.mp4 # video file  
+    python main.py --demo             # demo mode, no camera
+    python main.py --headless         # no OpenCV window
 """
 
 import argparse
@@ -22,7 +17,6 @@ from datetime import datetime
 import cv2
 import numpy as np
 
-# ── Module imports ─────────────────────────────────────────────────────────────
 import config
 from database.db import init_db, close as close_db
 from detection.detector import PlateDetector
@@ -31,7 +25,6 @@ from detection.ocr import extract_plate
 from logic.access_controller import AccessController
 from utils.reporter import start_scheduler
 
-# ── Logging setup ─────────────────────────────────────────────────────────────
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)-8s] %(name)s — %(message)s",
@@ -43,17 +36,17 @@ logging.basicConfig(
 )
 logger = logging.getLogger("main")
 
+# ── Key bindings for live demo (press in OpenCV window) ───────────────────────
+DEMO_KEYS = {
+    ord('1'): "MH12AB1234",   # resident
+    ord('2'): "MH12CD5678",   # resident
+    ord('3'): "DL08XY3456",   # resident
+    ord('4'): "DL09XY7777",   # visitor
+    ord('5'): "MH14ZZ9999",   # blacklisted
+}
+
 
 def run_camera_loop(source=None, headless: bool = False) -> None:
-    """
-    Main detection loop. Reads frames from camera/video, runs the full
-    perception → OCR → access control pipeline on every frame.
-
-    Args:
-        source:   Camera index (int) or video file path (str).
-                  Defaults to config.CAMERA_SOURCE.
-        headless: If True, don't call cv2.imshow (for server deployments).
-    """
     if source is None:
         source = config.CAMERA_SOURCE
 
@@ -63,15 +56,17 @@ def run_camera_loop(source=None, headless: bool = False) -> None:
         logger.error("Cannot open video source: %s", source)
         sys.exit(1)
 
-    detector    = PlateDetector()
-    controller  = AccessController()
+    detector   = PlateDetector()
+    controller = AccessController()
 
-    # Current overlay state — persists across frames for visual continuity
-    last_event_color    = config.COLOR_NEUTRAL
-    last_event_message  = "System ready — waiting for vehicle..."
-    last_plate_text     = ""
+    last_color   = config.COLOR_NEUTRAL
+    last_message = "System ready — press 1-5 to inject demo plates, Q to quit"
+    last_plate   = ""
 
-    logger.info("Detection loop started. Press Q in the window to quit.")
+    logger.info("Detection loop started.")
+    logger.info("Keyboard shortcuts (click OpenCV window first):")
+    logger.info("  1=Resident(MH12AB1234)  2=Resident(MH12CD5678)  3=Resident(DL08XY3456)")
+    logger.info("  4=Visitor(DL09XY7777)   5=Blacklisted(MH14ZZ9999)   Q=Quit")
 
     try:
         while True:
@@ -80,51 +75,47 @@ def run_camera_loop(source=None, headless: bool = False) -> None:
                 logger.info("End of video stream.")
                 break
 
-            # ── Detection ─────────────────────────────────────────────────────
             detections = detector.detect(frame)
 
             for det in detections:
-                # ── Preprocessing ─────────────────────────────────────────────
                 binary = preprocess(det.crop)
-
-                # ── OCR ───────────────────────────────────────────────────────
                 plate, raw_ocr = extract_plate(binary)
-                if plate is None:
+                if not plate:
                     continue
+                event = controller.process(plate=plate, confidence=det.confidence, ocr_raw=raw_ocr)
+                if event:
+                    last_plate   = event.plate
+                    last_message = event.display_message
+                    last_color   = event.overlay_color
+                    if event.is_alert:
+                        print(f"\n{'!'*55}\n  SECURITY ALERT: {event.plate} IS BLACKLISTED\n{'!'*55}\n")
 
-                # ── Access Control ────────────────────────────────────────────
-                event = controller.process(
-                    plate=plate,
-                    confidence=det.confidence,
-                    ocr_raw=raw_ocr,
-                )
-                if event is None:
-                    continue    # cooldown — no action
-
-                # ── Update overlay state ──────────────────────────────────────
-                last_event_color   = event.overlay_color
-                last_event_message = event.display_message
-                last_plate_text    = event.plate
-
-                # Console alert for blacklisted plates
-                if event.is_alert:
-                    print("\n" + "!" * 60)
-                    print(f"  SECURITY ALERT: {event.display_message}")
-                    print("!" * 60 + "\n")
-
-            # ── Render frame ──────────────────────────────────────────────────
             if not headless:
-                annotated = detector.draw(
-                    frame, detections,
-                    plate_text=last_plate_text,
-                    overlay_color=last_event_color,
-                )
-                _draw_hud(annotated, last_event_message, last_event_color)
-                cv2.imshow("Smart Access Control", annotated)
+                annotated = detector.draw(frame, detections, plate_text=last_plate, overlay_color=last_color)
+                _draw_hud(annotated, last_message, last_color)
+                _draw_key_hints(annotated)
+                cv2.imshow("AccessIQ — Smart Access Control", annotated)
 
-                if cv2.waitKey(1) & 0xFF == ord("q"):
+                key = cv2.waitKey(1) & 0xFF
+
+                if key == ord('q'):
                     logger.info("User pressed Q — shutting down.")
                     break
+
+                # ── Demo key injection ─────────────────────────────────────
+                if key in DEMO_KEYS:
+                    plate = DEMO_KEYS[key]
+                    logger.info("Demo key pressed — injecting plate: %s", plate)
+                    event = controller.process(plate=plate, confidence=0.95, ocr_raw=plate)
+                    if event:
+                        last_plate   = event.plate
+                        last_message = event.display_message
+                        last_color   = event.overlay_color
+                        logger.info("Injected: %s → %s / %s", plate, event.access_type, event.direction)
+                        if event.is_alert:
+                            print(f"\n{'!'*55}\n  SECURITY ALERT: {plate} IS BLACKLISTED\n{'!'*55}\n")
+                    else:
+                        logger.info("Plate %s in cooldown — skipped.", plate)
 
     finally:
         cap.release()
@@ -133,91 +124,76 @@ def run_camera_loop(source=None, headless: bool = False) -> None:
 
 
 def _draw_hud(frame: np.ndarray, message: str, color: tuple) -> None:
-    """Draw a status bar at the bottom of the frame."""
     h, w = frame.shape[:2]
-    bar_h = 40
     overlay = frame.copy()
-    cv2.rectangle(overlay, (0, h - bar_h), (w, h), (30, 30, 30), -1)
-    cv2.addWeighted(overlay, 0.6, frame, 0.4, 0, frame)
+    cv2.rectangle(overlay, (0, h - 44), (w, h), (12, 16, 28), -1)
+    cv2.addWeighted(overlay, 0.85, frame, 0.15, 0, frame)
+    cv2.putText(frame, message, (12, h - 14),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.58, color, 2)
+    ts = datetime.now().strftime("%Y-%m-%d  %H:%M:%S")
+    cv2.putText(frame, ts, (w - 210, h - 14),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.48, (40, 60, 90), 1)
 
-    cv2.putText(
-        frame, message,
-        (12, h - 12),
-        cv2.FONT_HERSHEY_SIMPLEX, 0.65, color, 2
-    )
-    timestamp = datetime.now().strftime("%Y-%m-%d  %H:%M:%S")
-    cv2.putText(
-        frame, timestamp,
-        (w - 230, h - 12),
-        cv2.FONT_HERSHEY_SIMPLEX, 0.55, (200, 200, 200), 1
-    )
+
+def _draw_key_hints(frame: np.ndarray) -> None:
+    h, w = frame.shape[:2]
+    hints = "1:Resident  2:Resident  3:Resident  4:Visitor  5:Blacklist  Q:Quit"
+    cv2.putText(frame, hints, (8, 20),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.38, (40, 60, 90), 1)
 
 
 def run_demo() -> None:
-    """
-    Demo mode: inject synthetic plate detections without a real camera.
-    Useful for testing the DB + access logic without any hardware.
-    """
-    from unittest.mock import MagicMock
-    import random
-
     logger.info("=== DEMO MODE — no camera required ===")
-
     controller = AccessController()
     plates = [
-        "MH12AB1234",   # resident
-        "MH12CD5678",   # resident
-        "MH14ZZ9999",   # blacklisted
-        "DL09XY7777",   # visitor
-        "KA05MN3322",   # visitor
-        "MH12AB1234",   # resident again → should be EXIT
+        ("MH12AB1234", "resident → ENTRY"),
+        ("MH12CD5678", "resident → ENTRY"),
+        ("MH14ZZ9999", "BLACKLISTED → DENY"),
+        ("DL09XY7777", "visitor → flag"),
+        ("KA05MN3322", "visitor → flag"),
+        ("MH12AB1234", "resident → EXIT (4h window)"),
     ]
-
-    for plate in plates:
-        logger.info("Simulating detection: %s", plate)
+    for plate, desc in plates:
+        logger.info("Simulating: %s (%s)", plate, desc)
         event = controller.process(plate=plate, confidence=0.91, ocr_raw=plate)
         if event:
-            logger.info("  → %s | gate=%s | msg='%s'",
+            logger.info("  → %s | gate=%s | %s",
                         event.access_type, event.gate_opened, event.display_message)
+            if event.is_alert:
+                print(f"\n{'!'*55}\n  SECURITY ALERT: {plate} IS BLACKLISTED\n{'!'*55}\n")
         else:
-            logger.info("  → Skipped (cooldown)")
+            logger.info("  → Cooldown — skipped")
         time.sleep(2)
+    logger.info("Demo complete. Open dashboard: streamlit run dashboard/app.py")
 
-    logger.info("Demo complete. Check data/access_control.db for logs.")
-
-
-# ── Entry point ───────────────────────────────────────────────────────────────
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Smart Access Control System")
-    parser.add_argument("--source", help="Camera index or video file path.")
-    parser.add_argument("--headless", action="store_true",
-                        help="Run without OpenCV window (e.g. on a server).")
-    parser.add_argument("--demo", action="store_true",
-                        help="Run in demo mode without a camera.")
-    parser.add_argument("--no-scheduler", action="store_true",
-                        help="Disable the midnight report scheduler.")
+    parser = argparse.ArgumentParser(description="AccessIQ — Smart Access Control")
+    parser.add_argument("--source", help="Camera index (0,1,...) or video file path")
+    parser.add_argument("--headless", action="store_true", help="No OpenCV window")
+    parser.add_argument("--demo",    action="store_true", help="Demo mode, no camera")
+    parser.add_argument("--no-scheduler", action="store_true")
     args = parser.parse_args()
 
-    logger.info("Smart Access Control System starting...")
-
-    # Initialise database
+    logger.info("AccessIQ starting...")
     init_db()
-    logger.info("Database ready: %s", config.DB_PATH)
 
-    # Start midnight report scheduler
     if not args.no_scheduler:
         start_scheduler()
-        logger.info("Daily report scheduler running.")
+
+    # Lower confidence for better detection with general model
+    config.YOLO_CONF_THRESHOLD = 0.25
 
     try:
         if args.demo:
             run_demo()
         else:
-            source = int(args.source) if args.source and args.source.isdigit() else args.source
+            source = args.source
+            if source and source.isdigit():
+                source = int(source)
             run_camera_loop(source=source, headless=args.headless)
     except KeyboardInterrupt:
-        logger.info("Interrupted by user.")
+        logger.info("Interrupted.")
     finally:
         close_db()
         logger.info("Shutdown complete.")
